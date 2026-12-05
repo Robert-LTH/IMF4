@@ -23,11 +23,6 @@
     This script is provided 'AS IS' with no warranties, confers no rights and 
     is not supported by the author.
 
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
 .LINK
     http://www.deploymentbunny.com
 #>
@@ -56,16 +51,21 @@ Write-Log -Message "Module IMFFunctions imported"
 Write-Log -Message "Reading from $XMLFile"
 [xml]$Settings = Get-Content $XMLFile -ErrorAction Stop -WarningAction Stop
 
+#Deployment share location (plain SMB folder in the MDT-free model)
+$DeploymentShare = [string]$Settings.Settings.Deployment.DeploymentShare
+
 #Verify Connection to DeploymentRoot
 Write-Log -Message "Verify Connection to DeploymentRoot"
-$Result = Test-Path -Path $Settings.Settings.MDT.DeploymentShare
+$Result = Test-Path -Path $DeploymentShare
 If($Result -ne $true){
-    Write-Log -Message "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break" -LogLevel 3
-    Return "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break"
+    Write-Log -Message "Cannot access $DeploymentShare , will break" -LogLevel 3
+    Return "Cannot access $DeploymentShare , will break"
     Exit
 }
 
-$reportfolders = Get-ChildItem -Path "$($Settings.Settings.MDT.DeploymentShare)\Reports" -Filter *.
+#Per-image report folders created by the WinPE engine (MDT-free; no task sequence or
+#Microsoft_BDD_Info data — per-serial status files are collected under \Logs instead).
+$reportfolders = Get-ChildItem -Path "$DeploymentShare\Reports" -Directory -ErrorAction SilentlyContinue | Where-Object Name -NE 'Archive'
 foreach($reportfolder in $reportfolders){
     # Set the basic's
     $htmlreport = @()
@@ -97,21 +97,22 @@ foreach($reportfolder in $reportfolders){
     }
     Write-Log -Message "Done generating OS Info"
 
-    #TaskSequence
-    Write-Log -Message "Begin generating TaskSequence Info"
+    #Build Metadata (MDT-free: per-serial build info written by the WinPE engine)
+    Write-Log -Message "Begin generating Build information"
     Try {
-        $subhead = "<h3>Task Sequence information</h3>"
+        $subhead = "<h3>Build information</h3>"
         $htmlbody += $subhead
 
-        $Comment = "<p>Data from the Microsoft_BDD_Info WMI Class<p>"
-        $htmlbody += $Comment
+        if(Test-Path -Path "$($reportfolder.FullName)\ImfBuildInfo.csv"){
+            $Comment = "<p>Data collected by the WinPE capture engine<p>"
+            $htmlbody += $Comment
 
-        $Microsoft_BDD_Info = Import-Csv -Path "$($reportfolder.FullName)\Microsoft_BDD_Info.csv" | 
-            Select-Object CaptureTaskSequenceID,CaptureTaskSequenceName,CaptureTaskSequenceVersion,
-                @{Name='CaptureTimestamp';Expression={Convert-TSxWMITimeToStandardDate -WMITime $($_.CaptureTimestamp)}},
-                @{Name='DeploymentTimestamp';Expression={Convert-TSxWMITimeToStandardDate -WMITime $($_.DeploymentTimestamp)}}
+            $ImfBuildInfo = Import-Csv -Path "$($reportfolder.FullName)\ImfBuildInfo.csv"
+            $htmlbody += $ImfBuildInfo | ConvertTo-Html -Fragment
+        }else{
+            $htmlbody += "<p>No build metadata was collected for this image.</p>"
+        }
         
-        $htmlbody += $Microsoft_BDD_Info | ConvertTo-Html -Fragment
         $htmlbody += $spacer
     }
     Catch {
@@ -119,7 +120,7 @@ foreach($reportfolder in $reportfolders){
         $htmlbody += "<p>An error was encountered. $($_.Exception.Message)</p>"
         $htmlbody += $spacer
     }
-    Write-Log -Message "Done generating TaskSequence Info"
+    Write-Log -Message "Done generating Build information"
     
     #Roles and Features
     Write-Log -Message "Begin generating Roles and Features Info"
@@ -269,8 +270,7 @@ foreach($reportfolder in $reportfolders){
 
     $htmlreport = $htmlhead + $htmlbody + $htmltail
 
-    $htmlfile = "$ReportPath" + "\Report_ActiveDirectory.html"
-    $HTMLReport | Out-File -FilePath "$($reportfolder.FullName).html" -Encoding utf8  -Force
+    $htmlreport | Out-File -FilePath "$($reportfolder.FullName).html" -Encoding utf8  -Force
     Write-Log -Message "Done generating Report"
 
 }

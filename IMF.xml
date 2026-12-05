@@ -1,14 +1,10 @@
 <Settings>
   <ConcurrentRunningVMs>2</ConcurrentRunningVMs>
   <CustomerName>ViaMonstra</CustomerName>
-  <MDT>
-    <DeploymentShare>C:\MDTBuildLab</DeploymentShare>
-    <RefTaskSequenceFolderName>Reference</RefTaskSequenceFolderName>
-    <MSFTOSImageFolderName>Validate</MSFTOSImageFolderName>
-    <ValidateTaskSequenceFolderName>Validate</ValidateTaskSequenceFolderName>
-    <ValidateOSImageFolderName>Validate</ValidateOSImageFolderName>
-    <ReportApplicationName>Action - Generate OSReport</ReportApplicationName>
-  </MDT>
+  <Deployment>
+    <DeploymentShare>C:\DeployShare</DeploymentShare>
+    <PEBootImage>C:\DeployShare\boot\boot.wim</PEBootImage>
+  </Deployment>
   <HyperV>
     <StartUpRAM>3</StartUpRAM>
     <VLANID>0</VLANID>
@@ -21,7 +17,7 @@
   </HyperV>
   <Security>
     <BuildAccount>
-      <Name>MDT_BA</Name>
+      <Name>IMF_BA</Name>
       <Password>Passw0rd</Password>
       <LocalorDomain>LOCAL</LocalorDomain>
     </BuildAccount>

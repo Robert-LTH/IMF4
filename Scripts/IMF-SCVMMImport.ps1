@@ -1,194 +1,86 @@
-﻿<#
-.Synopsis
-    ImageFactory 3.2
-.DESCRIPTION
-    ImageFactory 3.2
-.EXAMPLE
-    ImageFactoryV3-Build.ps1
-.NOTES
-    Created:	 2016-11-24
-    Version:	 3.1
-
-    Updated:	 2017-02-23
-    Version:	 3.2
-
-
-    Author - Mikael Nystrom
-    Twitter: @mikael_nystrom
-    Blog   : http://deploymentbunny.com
-
-    Disclaimer:
-    This script is provided 'AS IS' with no warranties, confers no rights and 
-    is not supported by the author.
-
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
-.LINK
-    http://www.deploymentbunny.com
-#>
-[cmdletbinding(SupportsShouldProcess=$True)]
+[cmdletbinding()]
 Param(
-    [parameter(mandatory=$false)] 
-    [ValidateSet($True,$False)] 
-    $UpdateBootImage = $False,
-
-    [parameter(mandatory=$false)] 
-    [ValidateSet($True,$False)] 
-    $EnableMDTMonitoring = $True,
-
-    [parameter(mandatory=$false)] 
-    [ValidateSet($True,$False)] 
-    $EnableWSUS = $True,
-
-    [parameter(mandatory=$false)] 
-    [ValidateSet($True,$False)] 
-    $TestMode = $False
+    # SCVMM server name; defaults to Settings.SCVMM.SCVMMServerName from IMF.xml
+    [string]$SCVMMServer = ""
 )
 
-#Set start time
-$StartTime = Get-Date
+# Requires the VirtualMachineManager (SCVmm) PowerShell module for Connect-SVM/Get-SMOSProfile/New-SMOSProfile.
 
-Function Get-VIARefTaskSequence
-{
-    Param(
-    $RefTaskSequenceFolder
-    )
-    $RefTaskSequences = Get-ChildItem $RefTaskSequenceFolder
-    Foreach($RefTaskSequence in $RefTaskSequences){
-        New-Object PSObject -Property @{ 
-        TaskSequenceID = $RefTaskSequence.ID
-        Name = $RefTaskSequence.Name
-        Comments = $RefTaskSequence.Comments
-        Version = $RefTaskSequence.Version
-        Enabled = $RefTaskSequence.enable
-        LastModified = $RefTaskSequence.LastModifiedTime
-        } 
-    }
-}
-Function Update-Log
-{
-    Param(
-    [Parameter(
-        Mandatory=$true, 
-        ValueFromPipeline=$true,
-        ValueFromPipelineByPropertyName=$true,
-        Position=0
-    )]
-    [string]$Data,
-
-    [Parameter(
-        Mandatory=$false, 
-        ValueFromPipeline=$true,
-        ValueFromPipelineByPropertyName=$true,
-        Position=0
-    )]
-    [string]$Solution = $Solution,
-
-    [Parameter(
-        Mandatory=$false, 
-        ValueFromPipeline=$true,
-        ValueFromPipelineByPropertyName=$true,
-        Position=1
-    )]
-    [validateset('Information','Warning','Error')]
-    [string]$Class = "Information"
-
-    )
-    $LogString = "$Solution, $Data, $Class, $(Get-Date)"
-    $HostString = "$Solution, $Data, $(Get-Date)"
-    
-    Add-Content -Path $Log -Value $LogString
-    switch ($Class)
-    {
-        'Information'{
-            Write-Host $HostString -ForegroundColor Gray
-            }
-        'Warning'{
-            Write-Host $HostString -ForegroundColor Yellow
-            }
-        'Error'{
-            Write-Host $HostString -ForegroundColor Red
-            }
-        Default {}
-    }
-}
+# Importing reference images: captured wims in <share>\Captures\*.wim become wims in the
+# SCVMM library and generic OS profiles, ready for virtual-machine templates.
 
 #Inititial Settings
-Clear-Host
-$Log = "C:\Setup\ImageFactoryV3ForHyper-V\log.txt"
-$XMLFile = "C:\setup\ImageFactoryV3ForHyper-V\ImageFactoryV3.xml"
-$Solution = "IMF32"
-Update-Log -Data "Imagefactory 3.2 (Hyper-V)"
-Update-Log -Data "Logfile is $Log"
-Update-Log -Data "XMLfile is $XMLfile"
+$CurrentPath = split-path -parent $MyInvocation.MyCommand.Path
+$RootPath = split-path -parent $CurrentPath
+$Global:ScriptLogFilePath = "$RootPath\IMF.log"
+$XMLFile = "$RootPath\IMF.xml"
+$Global:writetoscreen = $true
 
-if($TestMode -eq $True){
-    Update-Log -Data "Testmode is now $TestMode"
-}
-
-#Importing modules
-Update-Log -Data "Importing modules"
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
+Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
+Write-Log -Message "Module IMFFunctions imported"
 
 #Read Settings from XML
-Update-Log -Data "Reading from $XMLFile"
 [xml]$Settings = Get-Content $XMLFile -ErrorAction Stop -WarningAction Stop
 
-#Verify Connection to DeploymentRoot
-Update-Log -Data "Verify Connection to DeploymentRoot"
-$Result = Test-Path -Path $Settings.Settings.MDT.DeploymentShare
-If($Result -ne $true){Update-Log -Data "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break";break}
-
-#Connect to MDT
-Update-Log -Data "Connect to MDT"
-$Root = $Settings.Settings.MDT.DeploymentShare
-if((Test-Path -Path MDT:) -eq $false){
-    $MDTPSDrive = New-PSDrive -Name MDT -PSProvider MDTProvider -Root $Root -ErrorAction Stop
-    Update-Log -Data "Connected to $($MDTPSDrive.Root)"
+if([string]::IsNullOrEmpty($SCVMMServer)){
+    $SCVMMServer = [string]$Settings.Settings.SCVMM.SCVMMServerName
+}
+if([string]::IsNullOrEmpty($SCVMMServer)){
+    Write-Log -Message "No SCVMM server configured, pass -SCVMMServer or set Settings.SCVMM.SCVMMServerName" -LogLevel 2
+    Return "Fail"
 }
 
-#Get MDT Settings
-Update-Log -Data "Get MDT Settings"
-$MDTSettings = Get-ItemProperty MDT:
+$DeploymentShare = [string]$Settings.Settings.Deployment.DeploymentShare
+if([string]::IsNullOrEmpty($DeploymentShare) -or (Test-Path -Path $DeploymentShare) -ne $true){
+    Write-Log -Message "Cannot access deployment share $DeploymentShare, run IMF-Install.ps1 first" -LogLevel 3
+    Return "Fail"
+}
 
+$Captures = Join-Path -Path $DeploymentShare -ChildPath 'Captures'
+$Wims = Get-ChildItem -Path $Captures -Filter *.wim -ErrorAction SilentlyContinue | Where-Object Length -GT 0
+if($null -eq $Wims){
+    Write-Log -Message "No captured images found in $Captures, nothing to import" -LogLevel 2
+    Return "Fail"
+}
+Write-Log -Message "Found $($Wims.Count) image(s) to import into SCVMM"
 
-#Get TaskSequences
-Update-Log -Data "Get TaskSequences"
-$RefTaskSequenceIDs = (Get-VIARefTaskSequence -RefTaskSequenceFolder "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)").TasksequenceID
-if($RefTaskSequenceIDs.count -eq 0){
-    Update-Log -Data "Sorry, could not find any TaskSequences to work with"
-    BREAK
+try{
+    #Connect to SCVMM (SCVmm module; fall back to legacy Connect-SFT for older setups)
+    $Connection = Get-Command Connect-SVM -ErrorAction SilentlyContinue
+    if($null -eq $Connection){
+        Write-Log -Message "SCVmm PowerShell module not found" -LogLevel 3
+        Return "Fail"
     }
-Update-Log -Data "Found $($RefTaskSequenceIDs.count) TaskSequences to work on"
+    $null = Connect-SVM -ComputerName $SCVMMServer -ErrorAction Stop
+    Write-Log -Message "Connected to SCVMM server $SCVMMServer"
 
-#Get detailed info
-Update-Log -Data "Get detailed info about the task sequences"
-$Result = Get-VIARefTaskSequence -RefTaskSequenceFolder "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)"
-foreach($obj in ($Result | Select-Object TaskSequenceID,Name,Version)){
-    $data = "$($obj.TaskSequenceID) $($obj.Name) $($obj.Version)"
-    Update-Log -Data $data
-}
+    foreach($Wim in $Wims){
+        $ImageName = [System.IO.Path]::GetFileNameWithoutExtension($Wim.Name)
+        Write-Log -Message "Importing $ImageName (from $($Wim.Name), $([int]($Wim.Length / 1MB)) MB)"
 
-foreach ($item in $Result){
-    $VHDName = $item.TaskSequenceID + "_UEFI.vhdx"
-    $OSName = $item.Name
-    $scriptblock = {
-        $libraryObject = Get-SCVirtualHardDisk -Name "WS2016-01-2_UEFI.vhdx" | Where-Object Directory -Like "\\SFADEPL01.FABRIC.SEAL-SOFTWARE.CLOUD\VHD*"
-        foreach($Item in $libraryObject){
-            $os = Get-SCOperatingSystem | Where-Object Name -Like "* 2012 r2 standard"
-            Set-SCVirtualHardDisk -VirtualHardDisk $libraryObject -OperatingSystem $os -VirtualizationPlatform "Unknown" -Name "WS2012R2-01-1_UEFI.vhdx" -Description "" -Release "" -FamilyName ""
+        #Store the captured wim in an import area on the share so the VMM server can read it
+        $ImportPath = Join-Path -Path $DeploymentShare -ChildPath ("Captures\SCVMM")
+        if((Test-Path -Path $ImportPath) -ne $true){ New-Item -Path $ImportPath -ItemType Directory | Out-Null }
+        $Destination = Join-Path -Path $ImportPath -ChildPath $Wim.Name
+        Copy-Item -Path $Wim.FullName -Destination $Destination -Force
+
+        #Add or update a generic OS profile from the wim
+        $OSProfile = Get-SMOSProfile | Where-Object { $_.ImageFileLocation -like "*$($Wim.Name)*" }
+        if($null -ne $OSProfile){
+            Set-SMOSProfile -OSProfile $OSProfile[0] -ImageFileLocation $Destination
+            Write-Log -Message "Updated OS profile for $ImageName"
         }
-
+        else{
+            New-SMOSProfile -Name $ImageName -OSBuild 10 -OSType Windows -ImageFilePath $Destination | Out-Null
+            Write-Log -Message "Created OS profile for $ImageName"
+        }
     }
+
+    Write-Log -Message "SCVMM import finished successfully"
+}
+catch{
+    Write-Log -Message "SCVMM import failed: $($_.Exception.Message)" -LogLevel 3
+    Return "Fail"
 }
 
-
-
-}
-
-
-
-
+Return "OK"

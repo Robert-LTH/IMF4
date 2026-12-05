@@ -21,11 +21,6 @@
     This script is provided 'AS IS' with no warranties, confers no rights and 
     is not supported by the author.
 
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
 .LINK
     http://www.deploymentbunny.com
 #>
@@ -58,7 +53,7 @@ Param(
 
     [parameter(mandatory=$false)] 
     [string]
-    $BuildaccountName = "MDT_BA",
+    $BuildaccountName = "IMF_BA",
 
     [parameter(mandatory=$false)] 
     [string]
@@ -92,16 +87,8 @@ Copy-item -Path "$RootPath\Functions\IMFFunctions" -Destination 'C:\Program File
 Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
 Write-Log -Message "Module IMFFunctions imported"
 
-#Install PSINI
-if((Get-Module PSINI).name -ne "PSINI"){
-    Install-Module PSINI -Force -SkipPublisherCheck -ErrorAction Stop
-}else{Update-Module PSINI -Force}
-Import-Module PsIni -ErrorAction Stop -WarningAction Stop -RequiredVersion 2.0.5
-Write-Log -Message "Module PsIni imported"
-
-#Importing ModuleMicrosoftDeploymentToolkit
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
-Write-Log -Message "ModuleMicrosoftDeploymentToolkit imported"
+# PSINI and Microsoft Deployment Toolkit are no longer required: settings live in IMF.xml
+# and the deployment share is a plain SMB folder driven by Scripts\WinPE.
 
 #Inititial Settings
 Write-Log -Message "Imagefactory 3.2 (Hyper-V)"
@@ -120,7 +107,7 @@ $Settings.Settings.HyperV.ISOLocation = $ISOLocation
 $Settings.Settings.HyperV.VLANID = $VLANID
 $Settings.Settings.HyperV.StartUpRAM = $StartUpRAM
 $Settings.Settings.HyperV.SwitchName = $SwitchName
-$settings.Settings.MDT.DeploymentShare = $DeploymentShare
+$Settings.Settings.Deployment.DeploymentShare = $DeploymentShare
 $settings.Settings.ConcurrentRunningVMs = $ConcurrentRunningVMs
 $settings.Settings.Security.BuildAccount.Name =  $BuildaccountName
 $settings.Settings.Security.BuildAccount.Password =  $BuildaccountPassword

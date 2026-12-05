@@ -24,11 +24,6 @@
     This script is provided 'AS IS' with no warranties, confers no rights and 
     is not supported by the author.
 
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
 .LINK
     http://www.deploymentbunny.com
 #>
@@ -39,8 +34,7 @@ $RootPath = split-path -parent $CurrentPath
 #Importing modules
 Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
 Write-Log -Message "Module IMFFunctions imported"
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
-Write-Log -Message "ModuleMicrosoftDeploymentToolkit imported"
+# Microsoft Deployment Toolkit and PSINI are no longer required.
 
 #Inititial Settings
 $Log = "$RootPath\log.txt"
