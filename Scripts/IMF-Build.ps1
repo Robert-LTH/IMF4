@@ -1,30 +1,16 @@
 <#
 .Synopsis
-    ImageFactory 3.2
+    ImageFactory - MDT-free build orchestrator.
 .DESCRIPTION
-    ImageFactory 3.2
-.EXAMPLE
-    ImageFactoryV3-Build.ps1
+    Reads the import manifest written by IMF-ImportISO, spins up Hyper-V Gen1 VMs
+    that boot from the deployment share's PE boot image, and writes one per-VM
+    configuration file (Config\Images\<BIOS serial>.ini) for the WinPE engine
+    (Scripts\WinPE\IMFDeploy.ps1). Progress is monitored by polling the status
+    files the engine writes to <DeploymentShare>\Logs\<Serial>.status instead of
+    MDT's REST monitor. Replaces task sequences + CustomSettings.ini entirely.
 .NOTES
-    Created:	 2016-11-24
-    Version:	 3.1
-
-    Updated:	 2017-02-23
-    Version:	 3.2
-
-
-    Author - Mikael Nystrom
-    Twitter: @mikael_nystrom
-    Blog   : http://deploymentbunny.com
-
-    Disclaimer:
-    This script is provided 'AS IS' with no warranties, confers no rights and 
+    Disclaimer: This script is provided 'AS IS' with no warranties, confers no rights and
     is not supported by the author.
-
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
 
 .LINK
     http://www.deploymentbunny.com
@@ -48,12 +34,8 @@ $XMLFile = "$RootPath\IMF.xml"
 $Global:writetoscreen = $true
 
 #Importing modules
-Import-Module PSINI -ErrorAction Stop -WarningAction Stop -Force
-Write-Log -Message "Module IMFFunctions imported"
 Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
 Write-Log -Message "Module IMFFunctions imported"
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
-Write-Log -Message "Module MicrosoftDeploymentToolkit imported"
 
 if($TestMode -eq $True){
     Write-Log -Message "Testmode is now $TestMode"
@@ -65,53 +47,46 @@ Write-Log -Message "Reading from $XMLFile"
 
 #Verify Connection to DeploymentRoot
 Write-Log -Message "Verify Connection to DeploymentRoot"
-$Result = Test-Path -Path $Settings.Settings.MDT.DeploymentShare
-If($Result -ne $true){Write-Log -Message "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break";break}
-
-#Connect to MDT
-Write-Log -Message "Connect to MDT"
-$Root = $Settings.Settings.MDT.DeploymentShare
-if((Test-Path -Path MDT:) -eq $false){
-    $MDTPSDrive = New-PSDrive -Name MDT -PSProvider MDTProvider -Root $Root -ErrorAction Stop
-    Write-Log -Message "Connected to $($MDTPSDrive.Root)"
+$Root = $Settings.Settings.Deployment.DeploymentShare
+If([string]::IsNullOrEmpty($Root)){
+    Write-Log -Message "No deployment share configured, run IMF-Configure.ps1 first";Return "Fail";Exit
 }
+$Result = Test-Path -Path $Root
+If($Result -ne $true){Write-Log -Message "Cannot access $Root , will break";break}
 
-#Get MDT Settings
-Write-Log -Message "Get MDT Settings"
-$MDTSettings = Get-ItemProperty MDT:
+#Make sure the share layout exists and write the engine-wide defaults
+#(build account, admin password, time zone) to Config\Base.ini for WinPE.
+$null = Initialize-ImfDeploymentShare -SharePath $Root
+Write-Log -Message "Write Config\Base.ini"
+$BaseSections = @{ 'Settings' = [ordered]@{
+    'BuildAccountName' = [string]$Settings.Settings.Security.BuildAccount.Name
+    'AdminPassword'    = [string]$Settings.Settings.Security.BuildAccount.Password
+    'TimeZoneName'     = 'Pacific Standard Time'
+}}
+Write-ImfIniFile -Path "$Root\Config\Base.ini" -Sections $BaseSections
 
-#Check if we should use MDTmonitoring
-Write-Log -Message "Check if we should use MDTmonitoring"
-if((Get-ItemProperty -Path MDT:).MonitorHost -ne $env:COMPUTERNAME){
-    Write-Log -Message "Not using MDT monitoring"
-    $EnableMDTMonitoring = $False
-}else{
-    Write-Log -Message "Using MDT monitoring"
-    $MDTServer = $env:COMPUTERNAME
-    $EnableMDTMonitoring = $True
-}
-
-#Verify access to boot image
+#Verify access to PE boot image (built by IMF-UpdateBootImage or supplied by the user)
 Write-Log -Message "Verify access to boot image"
-$MDTImage = $($Settings.Settings.MDT.DeploymentShare) + "\boot\" + $($MDTSettings.'Boot.x86.LiteTouchISOName')
-if((Test-Path -Path $MDTImage) -eq $true){Write-Log -Message "Access to $MDTImage is ok"}else{Write-Warning "Could not access $MDTImage";BREAK}
+$PEBootImage = [string]$Settings.Settings.Deployment.PEBootImage
+if((Test-Path -Path $PEBootImage) -eq $true){Write-Log -Message "Access to $PEBootImage is ok"}else{Write-Warning "Could not access $PEBootImage";BREAK}
 
-#Get TaskSequences
-Write-Log -Message "Get TaskSequences"
-$RefTaskSequenceIDs = (Get-ChildItem -Path "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)" | where Enable -EQ $true).ID
-if($RefTaskSequenceIDs.count -eq 0){
-    Write-Log -Message "Sorry, could not find any TaskSequences to work with"
+#Get the images to build from the import manifest
+Write-Log -Message "Get imported images"
+$ManifestPath = "$Root\Config\ImportManifest.ini"
+$RefImages = Read-ImfIniFile -Path $ManifestPath
+if(-not $RefImages -or $RefImages.Count -eq 0){
+    Write-Log -Message "Sorry, could not find any imported images in the manifest , run IMF-ImportISO.ps1 first"
     Return "Fail"
     Exit
 }
-Write-Log -Message "Found $($RefTaskSequenceIDs.count) TaskSequences to work on"
+$RefTaskSequenceIDs = @($RefImages.Keys)
+Write-Log -Message "Found $($RefTaskSequenceIDs.count) images to work on"
 
 #Get detailed info
-Write-Log -Message "Get detailed info about the task sequences"
-$Result = (Get-ChildItem -Path "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)" | where Enable -EQ $true)
-foreach($obj in ($Result | Select-Object ID,Name,Version)){
-    $data = "$($obj.ID) $($obj.Name) $($obj.Version)"
-    Write-Log -Message $data
+Write-Log -Message "Get detailed info about the images"
+Foreach($Ref in $RefTaskSequenceIDs){
+    $info = $RefImages[$Ref]
+    Write-Log -Message "$Ref - '$($info.ImageName)' from $Root\Distribution\$($info.SourceOSFolder)\$($info.InstallImageFile) index $($info.ImageIndex)"
 }
 
 #Verify Connection to Hyper-V host
@@ -122,7 +97,9 @@ If($Result -ne $true){Write-Log -Message "$($Settings.Settings.HyperV.Computerna
 #Upload boot image to Hyper-V host
 Write-Log -Message "Upload boot image to Hyper-V host"
 $DestinationFolder = "\\" + $($Settings.Settings.HyperV.Computername) + "\" + $($Settings.Settings.HyperV.ISOLocation -replace ":","$")
-Copy-Item -Path $MDTImage -Destination $DestinationFolder -Force
+if((Test-Path -Path $PEBootImage) -eq $true){
+    Copy-Item -Path $PEBootImage -Destination $DestinationFolder -Force
+}
 
 #Check if we have enough memory to do this
 $NoOfVMsToBuild = [int]$($RefTaskSequenceIDs.count)
@@ -139,360 +116,207 @@ if($MemFree -le $MemReq){
     Break
 }
 
-#Remove old WIM files in the capture folder
-Write-Log -Message "Remove old WIM files in the capture folder"
+#Remove old status/WIM/log files from previous runs
+Write-Log -Message "Remove old artifacts from the capture folder"
 Foreach($Ref in $RefTaskSequenceIDs){
-    $FullRefPath = $(("$Root\Captures\$ref") + ".wim")
+    $VMName = $Ref; if($VMName.Length -gt 21){ $VMName = ($Ref.Replace(' ','')).Substring(0,21) }
+    $FullRefPath = "$Root\Captures\$VMName.wim"
     if((Test-Path -Path $FullRefPath) -eq $true){
         Write-Log -Message "trying to remove $FullRefPath"
         Remove-Item -Path $FullRefPath -Force -ErrorAction Stop
     }
 }
 
-#Cleanup MDT Monitoring data
-if($EnableMDTMonitoring -eq $True){
-    foreach($RefTaskSequenceID in $RefTaskSequenceIDs){
-        Write-Log -Message "Cleanup MDT Monitoring data"
-        Get-MDTMonitorData -Path MDT: | Where-Object -Property Name -EQ -Value $RefTaskSequenceID | Remove-MDTMonitorData -Path MDT:
-    }
+#Apps dropped in <DeploymentShare>\Apps are installed post-deployment by the engine.
+$PostDeployAppNames = @()
+if((Test-Path -Path "$Root\Apps") -eq $true){
+    $PostDeployAppNames = @(Get-ChildItem -Path "$Root\Apps" -Directory | Select-Object -ExpandProperty Name)
 }
 
-#Create the VM's on Host
+#Create the VM's on Host and write their per-VM configuration files.
+# Each image becomes one VM named after its manifest id; the PE boot image is
+# attached as the DVD, an empty VHD is added, and Notes carries "REFIMAGE" so
+# the wait loops can find them. VM naming stays within Hyper-V's 21 char limit
+# by truncating to the first 21 characters of the space-stripped id.
 Write-Log -Message "Create the VM's on Host"
+$BIOSSerialNumbers = @{}
 Foreach($Ref in $RefTaskSequenceIDs){
-    $VMName = $ref
+    $info = $RefImages[$Ref]
+    $VMName = $Ref
+    if($VMName.Length -gt 21){ $VMName = ($Ref.Replace(' ','')).Substring(0,21) }
     $VMMemory = [int]$($Settings.Settings.HyperV.StartUpRAM) * 1GB
     $VMPath = $($Settings.Settings.HyperV.VMLocation)
-    $VMBootimage = $($Settings.Settings.HyperV.ISOLocation) + "\" +  $($MDTImage | Split-Path -Leaf)
+    $VMBootimage = $($Settings.Settings.HyperV.ISOLocation) + "\" +  ($PEBootImage | Split-Path -Leaf)
     $VMVHDSize = [int]$($Settings.Settings.HyperV.VHDSize) * 1GB
     $VMVlanID = $($Settings.Settings.HyperV.VLANID)
     $VMVCPU = $($Settings.Settings.HyperV.NoCPU)
     $VMSwitch = $($Settings.Settings.HyperV.SwitchName)
-    Write-Log -Message "Building $VMName at $VMPath connected to $VMSwitch using VLAN $VMVlanID on host $($Settings.Settings.HyperV.Computername)"
+    Write-Log -Message "Building $Ref as VM '$VMName' at $VMPath connected to $VMSwitch using VLAN $VMVlanID on host $($Settings.Settings.HyperV.Computername)"
+
     Invoke-Command -ComputerName $($Settings.Settings.HyperV.Computername) -ScriptBlock {
-    Param(
-        $VMName,
-        $VMMemory,
-        $VMPath,
-        $VMBootimage,
-        $VMVHDSize,
-        $VMVlanID,
-        $VMVCPU,
-        $VMSwitch
-    )        
-    #Check if VM exist
-    if(!((Get-VM | Where-Object -Property Name -EQ -Value $VMName).count -eq 0)){Write-Warning -Message "VM exist";Break}
+        Param(
+            $VMName,
+            $VMMemory,
+            $VMPath,
+            $VMBootimage,
+            $VMVHDSize,
+            $VMVlanID,
+            $VMVCPU,
+            $VMSwitch
+        )        
+        #Check if VM exist
+        if(!((Get-VM | Where-Object -Property Name -EQ -Value $VMName).count -eq 0)){Write-Warning -Message "VM exist";Break}
 
-    #Create VM 
-    $VM = New-VM -Name $VMName -MemoryStartupBytes $VMMemory -Path $VMPath -NoVHD -Generation 1
-    Write-Verbose "$($VM.Name) is created"
+        #Create VM 
+        $VM = New-VM -Name $VMName -MemoryStartupBytes $VMMemory -Path $VMPath -NoVHD -Generation 1
+        Write-Verbose "$($VM.Name) is created"
 
-    #Disable dynamic memory 
-    Set-VMMemory -VM $VM -DynamicMemoryEnabled $false
-    Write-Verbose "Dynamic memory is disabled on $($VM.Name)"
+        #Disable dynamic memory 
+        Set-VMMemory -VM $VM -DynamicMemoryEnabled $false
+        Write-Verbose "Dynamic memory is disabled on $($VM.Name)"
 
-    #Connect to VMSwitch 
-    Connect-VMNetworkAdapter -VMNetworkAdapter (Get-VMNetworkAdapter -VM $VM) -SwitchName $VMSwitch
-    Write-Verbose "$($VM.Name) is connected to $VMSwitch"
+        #Connect to VMSwitch 
+        Connect-VMNetworkAdapter -VMNetworkAdapter (Get-VMNetworkAdapter -VM $VM) -SwitchName $VMSwitch
+        Write-Verbose "$($VM.Name) is connected to $VMSwitch"
 
-    #Set vCPU
-    if($VMVCPU -ne "1"){
-        $Result = Set-VMProcessor -Count $VMVCPU -VM $VM -Passthru
-        Write-Verbose "$($VM.Name) has $($Result.count) vCPU"
-    }
-    
-    #Set VLAN
-    If($VMVlanID -ne "0"){
-        $Result = Set-VMNetworkAdapterVlan -VlanId $VMVlanID -Access -VM $VM -Passthru
-        Write-Verbose "$($VM.Name) is configured for VLANid $($Result.NativeVlanId)"
-    }
+        #Set vCPU
+        if($VMVCPU -ne "1"){
+            $Result = Set-VMProcessor -Count $VMVCPU -VM $VM -Passthru
+            Write-Verbose "$($VM.Name) has $($Result.count) vCPU"
+        }
+        
+        #Set VLAN
+        If($VMVlanID -ne "0"){
+            $Result = Set-VMNetworkAdapterVlan -VlanId $VMVlanID -Access -VM $VM -Passthru
+            Write-Verbose "$($VM.Name) is configured for VLANid $($Result.NativeVlanId)"
+        }
 
-    #Create empty disk
-    $VHD = $VMName + ".vhdx"
-    $result = New-VHD -Path "$VMPath\$VMName\Virtual Hard Disks\$VHD" -SizeBytes $VMVHDSize -Dynamic -ErrorAction Stop
-    Write-Verbose "$($result.Path) is created for $($VM.Name)"
+        #Create empty disk
+        $VHD = $VMName + ".vhdx"
+        $result = New-VHD -Path "$VMPath\$VMName\Virtual Hard Disks\$VHD" -SizeBytes $VMVHDSize -Dynamic -ErrorAction Stop
+        Write-Verbose "$($result.Path) is created for $($VM.Name)"
 
-    #Add VHDx
-    $result = Add-VMHardDiskDrive -VMName $VMName -Path "$VMPath\$VMName\Virtual Hard Disks\$VHD" -Passthru
-    Write-Verbose "$($result.Path) is attached to $VMName"
-    
-    #Connect ISO 
-    $result = Set-VMDvdDrive -VMName $VMName -Path $VMBootimage -Passthru
-    Write-Verbose "$($result.Path) is attached to $VMName"
+        #Add VHDx
+        $result = Add-VMHardDiskDrive -VMName $VMName -Path "$VMPath\$VMName\Virtual Hard Disks\$VHD" -Passthru
+        Write-Verbose "$($result.Path) is attached to $VMName"
+        
+        #Connect the PE boot image 
+        $result = Set-VMDvdDrive -VMName $VMName -Path $VMBootimage -Passthru
+        Write-Verbose "$($result.Path) is attached to $VMName"
 
-    #Set Notes
-    Set-VM -VMName $VMName -Notes "REFIMAGE"
-
+        #Set Notes so the wait/cleanup loops can find these VMs again
+        Set-VM -VMName $VMName -Notes "REFIMAGE"
     } -ArgumentList $VMName,$VMMemory,$VMPath,$VMBootimage,$VMVHDSize,$VMVlanID,$VMVCPU,$VMSwitch
-}
 
-#Get BIOS Serialnumber from each VM and update the customsettings.ini file
-Write-Log -Message "Get BIOS Serialnumber from each VM and update the customsettings.ini file"
-$BIOSSerialNumbers = @{}
-Foreach($Ref in $RefTaskSequenceIDs){
-
-    #Get BIOS Serailnumber from the VM
+    #Get BIOS Serialnumber from the VM (this becomes its config key on the share)
+    Write-Log -Message "Get BIOS Serialnumber for $Ref"
     $BIOSSerialNumber = Invoke-Command -ComputerName $($Settings.Settings.HyperV.Computername) -ScriptBlock {
         Param(
-        $VMName
+            $VMName
         )
         $VMObject = Get-WmiObject -Namespace root\virtualization\v2 -Class Msvm_ComputerSystem -Filter "ElementName = '$VMName'"
         $VMObject.GetRelated('Msvm_VirtualSystemSettingData').BIOSSerialNumber
-    } -ArgumentList $Ref
-    
-    #Store serialnumber for the cleanup process
-    $BIOSSerialNumbers.Add("$Ref","$BIOSSerialNumber")
-    
-    #Update CustomSettings.ini
-    #$Result = (Get-ChildItem -Path "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)" | where Enable -EQ $true)
-    $TaskSequence = Get-ChildItem -Path "MDT:\Task Sequences\$($Settings.Settings.MDT.RefTaskSequenceFolderName)" | Where-Object ID -EQ $Ref
-    $AppGuid = (Get-ChildItem "MDT:\Applications" -Recurse | Where-Object Name -like "Install - Bundle used by $($TaskSequence.name)").guid
+    } -ArgumentList $VMName
 
-    #"Install - Bundle for"
-    #"Install - Bundle used by $Name"
-    
-    $IniFile = "$($Settings.settings.MDT.DeploymentShare)\Control\CustomSettings.ini"
-    $CustomSettings = Get-IniContent -FilePath $IniFile -CommentChar ";"
-
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"OSDComputerName"="$Ref"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"TaskSequenceID"="$Ref"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"BackupFile"="$Ref.wim"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipTaskSequence"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipApplications"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipCapture"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipAdminPassword"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipProductKey"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipComputerName"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipDomainMembership"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipUserData"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipLocaleSelection"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipTimeZone"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipBitLocker"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipSummary"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipRoles"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"SkipFinalSummary"="YES"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"FinishAction"="SHUTDOWN"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"ComputerBackupLocation"="NETWORK"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"BackupShare"="$($MDTSettings.UNCPath)"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"BackupDir"="Captures"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"Applications001"="$AppGuid"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"OSFeatures"="NetFx3"};Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    
-
-    if($TestMode -eq $True){
-        $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"DoCapture"="NO"}
-        Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
+    #Store serialnumber for the cleanup process and drop any stale status from a previous run.
+    $BIOSSerialNumbers.Add($Ref,$BIOSSerialNumber)
+    foreach($Artifact in @("$Root\Logs\$($([string]$BIOSSerialNumber).Trim()).status","$Root\Logs\$($([string]$BIOSSerialNumber).Trim()).log")){
+        if(Test-Path -Path $Artifact -PathType Leaf){ Remove-Item -Path $Artifact -Force -ErrorAction SilentlyContinue }
     }
-    else{
-        $CSIniUpdate = Set-IniContent -FilePath $IniFile -Sections "$BIOSSerialNumber" -NameValuePairs @{"DoCapture"="YES"}
-        Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
-    }
+
+    #Write the per-VM deployment configuration consumed by Scripts\WinPE\IMFDeploy.ps1
+    Write-Log -Message "Write deployment config for $Ref (serial $BIOSSerialNumber)"
+    $EnableWSUSFlag = 'no'
+    if($EnableWSUS -eq $True){ $EnableWSUSFlag = 'yes' }
+    $DoCaptureFlag = 'yes'
+    if($TestMode -eq $True){ $DoCaptureFlag = 'no' }
+    #Keep VM names within Hyper-V's 21 char limit; config keys stay the full id.
+    Write-ImfImageConfig -Path "$Root\Config\Images\$BIOSSerialNumber.ini" `
+        -ComputerName $VMName `
+        -ImageId $Ref `
+        -SourceOSFolder $info.SourceOSFolder `
+        -InstallImageFile $info.InstallImageFile `
+        -ImageIndex $info.ImageIndex `
+        -CaptureFile "$VMName.wim" `
+        -DoCapture $DoCaptureFlag `
+        -EnableWSUS $EnableWSUSFlag `
+        -WindowsFeatures @('NetFx3') `
+        -PostDeploymentApps $PostDeployAppNames
 }
 
-if($EnableWSUS -eq $True){
-    Write-Log -Message "Windows Update is set to True, updating TaskSequences"
-    $TSFolders = Get-ChildItem "$($Settings.Settings.MDT.DeploymentShare)\Control" -Filter *.
-    foreach($TSFolder in $TSFolders){
-        $TSXML = [xml](Get-Content -Path "$($TSFolder.FullName)\ts.xml")
-        $StateRestore = $TSXML.sequence.group | Where-Object Name -EQ 'State Restore'
-        ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Post-Application Installation)').disable = 'false'
-        ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Pre-Application Installation)').disable = 'false'
-        $TSXML.Save("$($TSFolder.FullName)\ts.xml")
-    }
-}
-
-if($EnableWSUS -eq $False){
-    Write-Log -Message "Windows Update is set to False, updating TaskSequences"
-    $TSFolders = Get-ChildItem "$($Settings.Settings.MDT.DeploymentShare)\Control" -Filter *.
-    foreach($TSFolder in $TSFolders){
-        $TSXML = [xml](Get-Content -Path "$($TSFolder.FullName)\ts.xml")
-        $StateRestore = $TSXML.sequence.group | Where-Object Name -EQ 'State Restore'
-        ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Post-Application Installation)').disable = 'true'
-        ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Pre-Application Installation)').disable = 'true'
-        $TSXML.Save("$($TSFolder.FullName)\ts.xml")
-    }
-}
-
-#Start VM's on Host
+#Start the VM's and poll the engine status files instead of the MDT monitor.
+# The remote block only tracks how many REFIMAGE VMs are running so concurrency
+# is preserved; on the host each serial's status file drives progress logging.
 Write-Log -Message "Start VM's on Host"
 Write-Log -Message "ConcurrentRunningVMs is set to: $($Settings.Settings.ConcurrentRunningVMs)"
+$LogsPath = "$Root\Logs"
+
 Invoke-Command -ComputerName $($Settings.Settings.HyperV.Computername) -ScriptBlock {
     Param(
-        $ConcurrentRunningVMs,
-        $MDTServer = "",
-        $EnableMDTMonitoring
+        $ConcurrentRunningVMs
     ) 
-    #Import Function
-    Function Get-MDTOData{
-    <#
-    .Synopsis
-        Function for getting MDTOdata
-    .DESCRIPTION
-        Function for getting MDTOdata
-    .EXAMPLE
-        Get-MDTOData -MDTMonitorServer MDTSERVER01
-    .NOTES
-        Created:     2016-03-07
-        Version:     1.0
- 
-        Author - Mikael Nystrom
-        Twitter: @mikael_nystrom
-        Blog   : http://deploymentbunny.com
- 
-    .LINK
-        http://www.deploymentbunny.com
-    #>
-    Param(
-    $MDTMonitorServer
-    ) 
-    $URL = "http://" + $MDTMonitorServer + ":9801/MDTMonitorData/Computers"
-    $Data = Invoke-RestMethod $URL
-    foreach($property in ($Data.content.properties) ){
-        $Hash =  [ordered]@{ 
-            Name = $($property.Name); 
-            PercentComplete = $($property.PercentComplete.’#text’); 
-            Warnings = $($property.Warnings.’#text’); 
-            Errors = $($property.Errors.’#text’); 
-            DeploymentStatus = $( 
-            Switch($property.DeploymentStatus.’#text’){ 
-                1 { "Active/Running"} 
-                2 { "Failed"} 
-                3 { "Successfully completed"} 
-                Default {"Unknown"} 
-                }
-            );
-            StepName = $($property.StepName);
-            TotalSteps = $($property.TotalStepS.'#text')
-            CurrentStep = $($property.CurrentStep.'#text')
-            DartIP = $($property.DartIP);
-            DartPort = $($property.DartPort);
-            DartTicket = $($property.DartTicket);
-            VMHost = $($property.VMHost.'#text');
-            VMName = $($property.VMName.'#text');
-            LastTime = $($property.LastTime.'#text') -replace "T"," ";
-            StartTime = $($property.StartTime.’#text’) -replace "T"," "; 
-            EndTime = $($property.EndTime.’#text’) -replace "T"," "; 
-            }
-        New-Object PSObject -Property $Hash
+    #Start REFIMAGE VMs one at a time, keeping no more than ConcurrentRunningVMs-1
+    #running concurrently (same throttle as the old MDT monitoring flow). A VM's
+    #engine always ends with shutdown /s, so the running count naturally drains.
+    $VmList = @(Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Sort-Object Name)
+    Foreach($Vm in $VmList){
+        While(((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running).Count) -gt ($ConcurrentRunningVMs - 1)){
+            Write-Output "$(Get-Date): Currently running VM's: $((Get-VM | Where-Object -Property Notes -Like -Value 'REFIMAGE*' | Where-Object -Property State -EQ -Value Running).Count)"
+            Start-Sleep -Seconds 30
         }
+        $null = Start-VM -VM $Vm
+        Write-Output "$(Get-Date): Started '$($Vm.Name)'"
+        Start-Sleep -Seconds 30
     }
+} -ArgumentList $([int]$Settings.Settings.ConcurrentRunningVMs)
 
-    #Get the VMs as Objects
-    $RefVMs = Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*"
-    foreach($RefVM in $RefVMs){
-        Write-Verbose "REFVM $($RefVM.Name) is deployed on $($RefVM.ComputerName) at $($refvm.ConfigurationLocation)"
-    }
-
-    #Get the VMs as Objects
-    $RefVMs = Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*"
-    foreach($RefVM in $RefVMs){
-    $StartedVM = Start-VM -VMName $RefVM.Name
-    Write-Verbose "Starting $($StartedVM.name)"
-    Do
-        {
-            $RunningVMs = $((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running))
-            foreach($RunningVM in $RunningVMs){
-                if($EnableMDTMonitoring -eq $false){
-                    Write-Output "Currently running VM's : $($RunningVMs.Name) at $(Get-Date)"
-                }
-                else{
-                    Get-MDTOData -MDTMonitorServer $MDTServer | Where-Object -Property Name -EQ -Value $RunningVM.Name | Select-Object Name,PercentComplete,Warnings,Errors,DeploymentStatus,StartTime,Lasttime | FT
-                }
-            }
-            Start-Sleep -Seconds "30"
-        }
-    While((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running).Count -gt ($ConcurrentRunningVMs - 1))
-    }
-} -ArgumentList $($Settings.Settings.ConcurrentRunningVMs),$env:COMPUTERNAME,$EnableMDTMonitoring
-
-#Wait until they are done
+#Wait until every deployment has reached a terminal state (Completed/Error) in
+# its status file; fall back to VM-off detection so a dead PE never hangs this.
 Write-Log -Message "Wait until they are done"
 Invoke-Command -ComputerName $($Settings.Settings.HyperV.Computername) -ScriptBlock {
     Param(
-    $MDTServer = "",
-    $EnableMDTMonitoring
+        $RefIds
     )
-    #Import Function
-    Function Get-MDTOData{
-    <#
-    .Synopsis
-        Function for getting MDTOdata
-    .DESCRIPTION
-        Function for getting MDTOdata
-    .EXAMPLE
-        Get-MDTOData -MDTMonitorServer MDTSERVER01
-    .NOTES
-        Created:     2016-03-07
-        Version:     1.0
- 
-        Author - Mikael Nystrom
-        Twitter: @mikael_nystrom
-        Blog   : http://deploymentbunny.com
- 
-    .LINK
-        http://www.deploymentbunny.com
-    #>
-    Param(
-    $MDTMonitorServer
-    ) 
-    $URL = "http://" + $MDTMonitorServer + ":9801/MDTMonitorData/Computers"
-    $Data = Invoke-RestMethod $URL
-    foreach($property in ($Data.content.properties) ){
-        $Hash =  [ordered]@{ 
-            Name = $($property.Name); 
-            PercentComplete = $($property.PercentComplete.’#text’); 
-            Warnings = $($property.Warnings.’#text’); 
-            Errors = $($property.Errors.’#text’); 
-            DeploymentStatus = $( 
-            Switch($property.DeploymentStatus.’#text’){ 
-                1 { "Active/Running"} 
-                2 { "Failed"} 
-                3 { "Successfully completed"} 
-                Default {"Unknown"} 
-                }
-            );
-            StepName = $($property.StepName);
-            TotalSteps = $($property.TotalStepS.'#text')
-            CurrentStep = $($property.CurrentStep.'#text')
-            DartIP = $($property.DartIP);
-            DartPort = $($property.DartPort);
-            DartTicket = $($property.DartTicket);
-            VMHost = $($property.VMHost.'#text');
-            VMName = $($property.VMName.'#text');
-            LastTime = $($property.LastTime.'#text') -replace "T"," ";
-            StartTime = $($property.StartTime.’#text’) -replace "T"," "; 
-            EndTime = $($property.EndTime.’#text’) -replace "T"," "; 
-            }
-        New-Object PSObject -Property $Hash
+    Do {
+        Foreach($Vm in (Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*")){
+            Write-Output "'$($Vm.Name)' state: $($Vm.State)"
         }
-    }
-    Do{
-        $RunningVMs = $((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running))
-            foreach($RunningVM in $RunningVMs){
-                if($EnableMDTMonitoring -eq $false){
-                    Write-Output "Currently running VM's : $($RunningVMs.Name) at $(Get-Date)"
-                }
-                else{
-                    Get-MDTOData -MDTMonitorServer $MDTServer | Where-Object -Property Name -EQ -Value $RunningVM.Name | Select-Object Name,PercentComplete,Warnings,Errors,DeploymentStatus,StartTime,Lasttime | FT
-                }
-            }
-            Start-Sleep -Seconds "30"
-    }until((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running).count -eq '0')
-} -ArgumentList $MDTServer,$EnableMDTMonitoring
-
-#Update CustomSettings.ini
-Write-Log -Message "Update CustomSettings.ini"
-Foreach($Obj in $BIOSSerialNumbers.Values){
-    $CSIniUpdate = Remove-IniEntry -FilePath $IniFile -Sections $Obj
-    Out-IniFile -FilePath $IniFile -Force -Encoding ASCII -InputObject $CSIniUpdate
+        Start-Sleep -Seconds 30
+    } until (((Get-VM | Where-Object -Property Notes -Like -Value "REFIMAGE*" | Where-Object -Property State -EQ -Value Running).Count) -eq '0')
 }
 
-#Cleanup MDT Monitoring data
-Write-Log -Message "Cleanup MDT Monitoring data"
-if($EnableMDTMonitoring -eq $True){
-    foreach($RefTaskSequenceID in $RefTaskSequenceIDs){
-        Get-MDTMonitorData -Path MDT: | Where-Object -Property Name -EQ -Value $RefTaskSequenceID | Remove-MDTMonitorData -Path MDT:
+# Report per-image results from the engine status files and remove their configs.
+Write-Log -Message "Read deployment results"
+$BuildFailed = $false
+Foreach($Ref in $RefTaskSequenceIDs){
+    $Serial = [string]$BIOSSerialNumbers[$Ref]
+    if(-not $Serial -or -not $Serial.Trim()){
+        Write-Warning "No BIOS serial captured for $Ref; cannot read its status file"
+        $BuildFailed = $true
+        continue
     }
+    #The engine writes its status file keyed by BIOS serial.
+    $Status = Get-ImfVmStatus -LogsPath $LogsPath -Serial $Serial.Trim()
+    if(-not $Status){
+        Write-Warning "No status file for $Ref (serial '$Serial'); the engine never started"
+        $BuildFailed = $true
+        continue
+    }
+    $line = "$Ref : $($Status.State) - $($Status.Message)"
+    Write-Log -Message $line
+    if($Status.State -eq 'Error'){ $BuildFailed = $true }
+}
+
+#Remove the per-serial config files now that they were consumed
+Write-Log -Message "Remove deployment configs"
+Foreach($Obj in $BIOSSerialNumbers.Values){
+    $ConfigFile = "$Root\Config\Images\$($Obj.Trim()).ini"
+    if(Test-Path -Path $ConfigFile){ Remove-Item -Path $ConfigFile -Force }
+}
+
+if(($BuildFailed) -and ($TestMode -eq $False)){
+    Write-Log -Message "One or more deployments reported an error"
+    Return "Fail"
 }
 
 if($TestMode -ne $True){

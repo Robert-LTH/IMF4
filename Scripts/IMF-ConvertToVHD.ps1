@@ -24,16 +24,11 @@
     This script is provided 'AS IS' with no warranties, confers no rights and 
     is not supported by the author.
 
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
 .LINK
     http://www.deploymentbunny.com
 #>
 Param(
-    $CaptureFolder = "D:\MDTBuildLab\Captures",
+    $CaptureFolder = "C:\DeployShare\Captures",
     $VHDxFolder = "C:\Setup\VHD\$DateTime",
     $UEFI = $true,
     $BIOS = $false

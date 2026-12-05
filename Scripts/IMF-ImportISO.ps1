@@ -1,35 +1,19 @@
-﻿<#
+<#
 .Synopsis
-    ImageFactory 3.2
+    Imports a Windows ISO into the MDT-free deployment share (Distribution\<OSFolder>).
 .DESCRIPTION
-    ImageFactory 3.2
-.EXAMPLE
-    ImageFactoryV3-Build.ps1
+    Mounts the given ISO, copies its source .wim files to <DeploymentShare>\Distribution\<OSFolder>,
+    enumerates each WIM with DISM /Get-ImageInfo and writes an import manifest to
+    <DeploymentShare>\Config\ImportManifest.ini. IMF-Build / IMF-VerifyBuild read that manifest
+    to create one build VM per image index. Replaces the old MDT Deployment Workbench imports
+    (Operating Systems, Packages, Selection Profiles, Task Sequences).
 .NOTES
-    Created:	 2016-11-24
-    Version:	 3.1
-
-    Updated:	 2017-02-23
-    Version:	 3.2
-
-
-    Author - Mikael Nystrom
-    Twitter: @mikael_nystrom
-    Blog   : http://deploymentbunny.com
-
-    Disclaimer:
-    This script is provided 'AS IS' with no warranties, confers no rights and 
+    Disclaimer: This script is provided 'AS IS' with no warranties, confers no rights and
     is not supported by the author.
-
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
 
 .LINK
     http://www.deploymentbunny.com
 #>
-
 
 [cmdletbinding(SupportsShouldProcess=$True)]
 Param(
@@ -41,7 +25,6 @@ Param(
 #Inititial Settings
 $CurrentPath = split-path -parent $MyInvocation.MyCommand.Path
 $RootPath = split-path -parent $CurrentPath
-#$RootPath = "D:\IMFv3"
 $Global:ScriptLogFilePath = "$RootPath\IMF.log"
 $XMLFile = "$RootPath\IMF.xml"
 $Global:writetoscreen = $true
@@ -49,8 +32,6 @@ $Global:writetoscreen = $true
 #Importing modules
 Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
 Write-Log -Message "Module IMFFunctions imported"
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
-Write-Log -Message "ModuleMicrosoftDeploymentToolkit imported"
 
 #Read Settings from XML
 Write-Log -Message "Reading from $XMLFile"
@@ -60,89 +41,113 @@ Write-Log -Message "Reading from $XMLFile"
 Write-Log -Message "Verify path to $ISOImage"
 $Result = Test-Path -Path $ISOImage
 If($Result -ne $true){
-    Write-Log -Message "Cannot access $ISOImage , will break" -LogLevel 3
-    Return "Fail"
-    break
-}
-
-#Verify Connection to DeploymentRoot
-Write-Log -Message "Verify Connection to DeploymentRoot"
-$Result = Test-Path -Path $Settings.Settings.MDT.DeploymentShare
-If($Result -ne $true){
-    Write-Log -Message "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break" -LogLevel 3
+    Write-Log -Message "Cannot access $ISOImage , will break"
     Return "Fail"
     Exit
 }
 
-#Connect to MDT
-Write-Log -Message "Connect to MDT"
-$Root = $Settings.Settings.MDT.DeploymentShare
-if((Test-Path -Path MDT:) -eq $false){
-    $MDTPSDrive = New-PSDrive -Name MDT -PSProvider MDTProvider -Root $Root -ErrorAction Stop
-    Write-Log -Message "Connected to $($MDTPSDrive.Root)"
+#Verify Connection to DeploymentRoot (create the MDT-free share tree if needed)
+Write-Log -Message "Verify Connection to DeploymentRoot"
+$Root = $Settings.Settings.Deployment.DeploymentShare
+If([string]::IsNullOrEmpty($Root)){
+    Write-Log -Message "No deployment share configured, run IMF-Configure.ps1 first , will break"
+    Return "Fail"
+    Exit
+}
+Write-Log -Message "Ensuring deployment share tree exists at $Root"
+$null = Initialize-ImfDeploymentShare -SharePath $Root
+$Result = Test-Path -Path $Root
+If($Result -ne $true){
+    Write-Log -Message "Cannot access $Root , will break"
+    Return "Fail"
+    Exit
 }
 
 #Check if folder already exists
 Write-Log -Message "Checking if $OSFolder already exists"
-$Result = Test-Path -Path "$($MDTPSDrive.Root)\Operating Systems\$OSFolder"
+$DestFolder = "$Root\Distribution\$OSFolder"
+$Result = Test-Path -Path $DestFolder
 If($Result -eq $true){
-    Write-Log -Message "$OSFolder already exists , will break" -LogLevel 3
+    Write-Log -Message "$OSFolder already exists , will break"
     Return "Fail"
     Exit
 }
 
-#Import ISO
+#Mount the ISO and stage its source WIMs
 Write-Log -Message "Working on $ISOImage"
-    
 $DiskImage = Mount-DiskImage -ImagePath $ISOImage -PassThru -ErrorAction Stop
-Write-Log -Message "Succesfully mounted $($DiskImage.imagepath)"
+Write-Log -Message "Succesfully mounted $($DiskImage.ImagePath)"
 
-$Result = Import-MDTOperatingSystem -Path "MDT:\Operating Systems\Msft" -SourcePath "$(($DiskImage | Get-Volume).DriveLetter):\" -DestinationFolder $OSFolder
-Write-Log -Message "Succesfully imported $($item.name) in $($item.source)"
-    
-$Return = Dismount-DiskImage -ImagePath $DiskImage.ImagePath -PassThru
-Write-Log -Message "Succesfully dismounted $($Return.Imagepath)"
+try {
+    $SourceRoot = "$(($DiskImage | Get-Volume).DriveLetter):\"
 
-$Return = New-Item -Path "MDT:\Packages" -enable "True" -Name $OSFolder -Comments "" -ItemType "folder"
-Write-Log -Message "Succesfully created $($Return.name) in $($Return.NodeType)"
-
-$Return = New-Item -path "MDT:\Selection Profiles" -enable "True" -Name $OSFolder -Comments "" -Definition "<SelectionProfile><Include path=`"Packages\$($OSFolder)`" /></SelectionProfile>" -ReadOnly "False"
-Write-Log -Message "Succesfully created $($Return.name) in $($Return.NodeType)"
-
-    
-foreach($item in $Result){
-    if($item.Description -like "*Windows Server*"){
-        $Template = "Server.xml"
+    # Copy source WIMs into the distribution folder (boot media is not an OS image)
+    New-Item -Path $DestFolder -ItemType Directory -Force | Out-Null
+    $WimFiles = @(Get-ChildItem -Path "$SourceRoot\Sources" -Filter *.wim -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^boot' })
+    if ($WimFiles.Count -eq 0) {
+        Write-Log -Message "No importable .wim files found under $SourceRoot\Sources , will break"
+        Return "Fail"
+        Exit
     }
-    else{
-        $Template = "Client.xml"
+    Foreach($Wim in $WimFiles){
+        Copy-Item -Path $Wim.FullName -Destination (Join-Path $DestFolder $Wim.Name) -Force
     }
-        
-    $item | select *
-    $Name = "Ref $($item.ImageName) for $($OSFolder)"
-    $ID = "$OSFolder-$($item.ImageIndex)"
-    $OperatingSystemPath = "MDT:\Operating Systems\Msft\$($item.name)"
-    Import-MDTTaskSequence -path "MDT:\Task Sequences\Reference" -Name $Name -Template $Template -Comments "" -ID $ID -Version "1.0" -OperatingSystemPath $OperatingSystemPath -FullName $item.OrgName -OrgName $item.OrgName -HomePage "about:blank"
-    Import-MDTApplication -path "MDT:\Applications\Bundles" -enable "True" -Name "Install - Bundle used by $Name" -ShortName "Install - Bundle used by $Name" -Version "" -Publisher "" -Language "" -Bundle
+}
+finally {
+    $Return = Dismount-DiskImage -ImagePath $DiskImage.ImagePath -PassThru
+    Write-Log -Message "Succesfully dismounted $($Return.ImagePath)"
 }
 
+#Enumerate images with DISM and build the manifest consumed by Build/VerifyBuild
+$ManifestSections = [ordered]@{}
+foreach($WimFile in $WimFiles){
+    $WimPath = Join-Path -Path $DestFolder -ChildPath $WimFile.Name
+    Write-Log -Message "Enumerating images in $($WimFile.Name)"
+    $RawInfo = & dism.exe /Get-ImageInfo /ImageFile:"$WimPath" 2>&1 | Out-String
 
-$TSFolders = Get-ChildItem "$($Settings.Settings.MDT.DeploymentShare)\Control" -Filter *.
-foreach($TSFolder in $TSFolders){
-    $TSXML = [xml](Get-Content -Path "$($TSFolder.FullName)\ts.xml")
-    $StateRestore = $TSXML.sequence.group | Where-Object Name -EQ 'State Restore'
-    ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Post-Application Installation)').disable = 'false'
-    ($StateRestore.step | Where-Object Name -EQ 'Windows Update (Pre-Application Installation)').disable = 'false'
-    $TSXML.Save("$($TSFolder.FullName)\ts.xml")
+    # Split into one block per image, parse Name/Index/Description
+    $Blocks = ($RawInfo -split '(?m)^--------------') | Where-Object { $_.Trim() }
+    Foreach($Block in $Blocks){
+        $ImageIndex = if ($Block -match '(?m)^\s*Index\s*:\s*(\d+)')   { [int]$Matches[1] } else { continue }
+        $ImageName  = if ($Block -match '(?m)^\s*Name\s*:\s*(.+)')     { $Matches[1].Trim() } else { '' }
+        $Desc       = if ($Block -match '(?m)^\s*Description\s*:\s*(.+)') { $Matches[1].Trim() } else { '' }
+        if ($ImageName -notmatch 'Windows') { continue }
+
+        if ($Desc -like '*Windows Server*') { $IsServer = 'yes' } else { $IsServer = 'no' }
+
+        $Id = "$OSFolder-$ImageIndex"
+        Write-Log -Message "Found image: $Id = '$ImageName'"
+
+        $ManifestSections[$Id] = [ordered]@{
+            SourceOSFolder   = $OSFolder
+            InstallImageFile = $WimFile.Name
+            ImageIndex       = $ImageIndex.ToString()
+            ImageName        = $ImageName
+            IsServer         = $IsServer
+            OrgName          = $OrgName
+        }
+    }
 }
 
-$TSFolders = Get-ChildItem "$($Settings.Settings.MDT.DeploymentShare)\Control" -Filter *.
-foreach($TSFolder in $TSFolders){
-    $TSXML = [xml](Get-Content -Path "$($TSFolder.FullName)\ts.xml")
-    $BaseName = $($TSFolder.Name).Split("-")[0]
-    $SelectionProfileName = Get-ChildItem -Path "mdt:\Selection Profiles" | Where-Object name -Like $BaseName*
-    $PreInstall = $TSXML.sequence.group | Where-Object Name -EQ 'PreInstall'
-    (($PreInstall.step| Where-Object Name -EQ 'Apply Patches').defaultVarList.variable | Where-Object name -EQ PackageSelectionProfile | Where-Object Property -EQ PackageSelectionProfile).'#text' = $SelectionProfileName.Name
-    $TSXML.Save("$($TSFolder.FullName)\ts.xml")
+if ($ManifestSections.Count -eq 0) {
+    Write-Log -Message "No Windows images found in $OSFolder , will break"
+    Return "Fail"
+    Exit
 }
+
+# Merge (or create) the manifest so repeated imports of different ISOs accumulate.
+$ManifestPath = "$Root\Config\ImportManifest.ini"
+$ExistingSections = Read-ImfIniFile -Path $ManifestPath
+$AllSections = [ordered]@{}
+if ($ExistingSections) {
+    Foreach($Key in $ExistingSections.Keys){ $AllSections[$Key] = $ExistingSections[$Key] }
+}
+Foreach($Key in $ManifestSections.Keys){ $AllSections[$Key] = $ManifestSections[$Key] }
+
+Write-ImfIniFile -Path $ManifestPath -Sections $AllSections -Comment @(
+    'Import manifest written by IMF-ImportISO (MDT-free). One section per importable Windows image.',
+    'Consumed by IMF-Build and IMF-VerifyBuild.'
+)
+Write-Log -Message "Succesfully wrote $($ManifestSections.Count) image entries to $ManifestPath"
+
 Return "OK"

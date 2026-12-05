@@ -1,5 +1,5 @@
 ﻿#Configure Imagefactory
-D:\IMFv3\Scripts\ConfigureIMF.ps1 -DeploymentShare D:\MDTBuildLabdev -StartUpRAM 4 -VLANID 0 -Computername $env:COMPUTERNAME -SwitchName "UplinkSwitchNAT" -VMLocation D:\VMsDEV -ISOLocation D:\ISODEV -ConcurrentRunningVMs 2
+D:\IMFv3\Scripts\IMF-Configure.ps1 -DeploymentShare C:\DeployShare -StartUpRAM 4 -VLANID 0 -Computername $env:COMPUTERNAME -SwitchName "UplinkSwitchNAT" -VMLocation D:\VMsDEV -ISOLocation D:\ISODEV -ConcurrentRunningVMs 2
 
 #Configure Imagefactory
 D:\IMFv3\Scripts\RemoveIMF.ps1
@@ -28,7 +28,7 @@ D:\IMFv3\Scripts\ImageFactoryV3-Generate-Report.ps1
 
 #Generate VHDx
 $DateTime = (Get-Date).ToString('yyyyMMdd')
-$CaptureFolder = "E:\MDTBuildLab\Captures"
+$CaptureFolder = "C:\DeployShare\Captures"
 $VHDxFolder = "E:\VHD\$DateTime"
 #D:\IMFv3\Scripts\\ImageFactoryV3-ConvertToVHD.ps1 -CaptureFolder $CaptureFolder -VHDxFolder $VHDxFolder -UEFI $True -BIOS $false
 
@@ -36,7 +36,7 @@ $VHDxFolder = "E:\VHD\$DateTime"
 New-Item -ItemType Directory -Path $CaptureFolder\Archive -Force
 Move-Item -Path (Get-ChildItem -Path $CaptureFolder -Filter *.wim).FullName -Destination $CaptureFolder\Archive -Force
 
-explorer.exe "D:\MDTBuildLabDev\Reports"
+explorer.exe "C:\DeployShare\Reports"
 
 #Update Image Class in SCVMM
 #Import to SCVMM and build validation Templates

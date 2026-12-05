@@ -21,11 +21,6 @@
     This script is provided 'AS IS' with no warranties, confers no rights and 
     is not supported by the author.
 
-    This script uses the PsIni module:
-    Blog		: http://oliver.lipkau.net/blog/ 
-	Source		: https://github.com/lipkau/PsIni
-	http://gallery.technet.microsoft.com/scriptcenter/ea40c1ef-c856-434b-b8fb-ebd7a76e8d91
-
 .LINK
     http://www.deploymentbunny.com
 #>
@@ -44,24 +39,27 @@ $Global:writetoscreen = $true
 Write-Log -Message "Reading from $XMLFile"
 [xml]$Settings = Get-Content $XMLFile -ErrorAction Stop -WarningAction Stop
 
+#Deployment share location (plain SMB folder in the MDT-free model)
+$DeploymentShare = [string]$Settings.Settings.Deployment.DeploymentShare
+
 #Verify Connection to DeploymentRoot
 Write-Log -Message "Verify Connection to DeploymentRoot"
-$Result = Test-Path -Path $Settings.Settings.MDT.DeploymentShare
+$Result = Test-Path -Path $DeploymentShare
 If($Result -ne $true){
-    Write-Log -Message "Cannot access $($Settings.Settings.MDT.DeploymentShare) , will break"
+    Write-Log -Message "Cannot access $DeploymentShare , will break"
     break
 }
 
 #Creating folder
-Write-Log -Message "Creating $($Settings.Settings.MDT.DeploymentShare)\Capture\Archive if needed"
-New-Item -ItemType Directory -Path "$($Settings.Settings.MDT.DeploymentShare)\Captures\Archive" -Force
+Write-Log -Message "Creating $DeploymentShare\Captures\Archive if needed"
+New-Item -ItemType Directory -Path "$DeploymentShare\Captures\Archive" -Force
 
 #Moving files
-Write-Log -Message "Moving files from $($Settings.Settings.MDT.DeploymentShare)\Captures to $($Settings.Settings.MDT.DeploymentShare)\Captures\Archive"
-$WIMs = Get-ChildItem -Path "$($Settings.Settings.MDT.DeploymentShare)\Captures" -Filter *.wim
+Write-Log -Message "Moving files from $DeploymentShare\Captures to $DeploymentShare\Captures\Archive"
+$WIMs = Get-ChildItem -Path "$DeploymentShare\Captures" -Filter *.wim
 foreach($wim in $WIMs){
-    Write-Log -Message "Moving $($wim.FullName) to $($Settings.Settings.MDT.DeploymentShare)\Captures\Archive"
-    Move-Item -Path $wim.FullName -Destination "$($Settings.Settings.MDT.DeploymentShare)\Captures\Archive" -Force
+    Write-Log -Message "Moving $($wim.FullName) to $DeploymentShare\Captures\Archive"
+    Move-Item -Path $wim.FullName -Destination "$DeploymentShare\Captures\Archive" -Force
 }
 
 

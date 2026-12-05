@@ -206,7 +206,7 @@ $Label1Tab2.Text = "ISO Image"
 $Label2Tab2 = New-Object System.Windows.Forms.Label
 $Label2Tab2.Location = New-Object System.Drawing.Point(20, 60)
 $Label2Tab2.Size = New-Object System.Drawing.Size(180, 23)
-$Label2Tab2.Text = "MDT Folder name"
+$Label2Tab2.Text = "Source OS folder"
 #~~< TextBox1Tab2 >~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 $TextBox1Tab2 = New-Object System.Windows.Forms.TextBox
 $TextBox1Tab2.Location = New-Object System.Drawing.Point(200, 30)
@@ -260,7 +260,7 @@ $TabPage3.UseVisualStyleBackColor = $true
 $Label1Tab3 = New-Object System.Windows.Forms.Label
 $Label1Tab3.Location = New-Object System.Drawing.Point(20, 30)
 $Label1Tab3.Size = New-Object System.Drawing.Size(180, 23)
-$Label1Tab3.Text = "MDT DeploymentShare"
+$Label1Tab3.Text = "Deployment Share"
 #~~< Label2Tab3 >~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 $Label2Tab3 = New-Object System.Windows.Forms.Label
 $Label2Tab3.Location = New-Object System.Drawing.Point(20, 60)
@@ -306,7 +306,7 @@ $TextBox1Tab3 = New-Object System.Windows.Forms.TextBox
 $TextBox1Tab3.Location = New-Object System.Drawing.Point(200, 30)
 $TextBox1Tab3.Size = New-Object System.Drawing.Size(600, 20)
 $TextBox1Tab3.TabIndex = 15
-$TextBox1Tab3.Text = "$($XMLdata.Settings.MDT.DeploymentShare)"
+$TextBox1Tab3.Text = "$($XMLdata.Settings.Deployment.DeploymentShare)"
 #~~< TextBox2Tab3 >~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 $TextBox2Tab3 = New-Object System.Windows.Forms.TextBox
 $TextBox2Tab3.Location = New-Object System.Drawing.Point(200, 60)

@@ -171,20 +171,203 @@ param (
         $result1.Items.Add("$Message")
     }
 }
-Function Get-VIARefTaskSequence
+Function Read-ImfIniFile
 {
+    <#
+    .SYNOPSIS
+    Parses a classic INI file (MDT-free replacement for PSINI/CustomSettings.ini).
+    Returns a hashtable of section name -> ordered hashtable of key/value pairs.
+    #>
     Param(
-    $RefTaskSequenceFolder
+        [Parameter(Mandatory=$true)]
+        [string]$Path
     )
-    $RefTaskSequences = Get-ChildItem $RefTaskSequenceFolder
-    Foreach($RefTaskSequence in $RefTaskSequences){
-        New-Object PSObject -Property @{ 
-        TaskSequenceID = $RefTaskSequence.ID
-        Name = $RefTaskSequence.Name
-        Comments = $RefTaskSequence.Comments
-        Version = $RefTaskSequence.Version
-        Enabled = $RefTaskSequence.enable
-        LastModified = $RefTaskSequence.LastModifiedTime
-        } 
+
+    $Result = @{}
+    if (!(Test-Path $Path)) { return $null }
+
+    $CurrentSection = 'DEFAULT'
+    If ($Result.ContainsKey($CurrentSection)) { $null = $Result.Remove($CurrentSection) }
+    $Result[$CurrentSection] = @{}
+
+    Foreach ($Line in (Get-Content -LiteralPath $Path))
+    {
+        $Line = $Line.Trim()
+        If ($Line.Length -eq 0) { Continue }
+        If ($Line.StartsWith(';') -or $Line.StartsWith('[#')) { Continue }
+
+        If ($Line -match '^\[(.+)\]$')
+        {
+            $CurrentSection = $Matches[1].Trim()
+            If (-not $Result.ContainsKey($CurrentSection)) { $Result[$CurrentSection] = @{} }
+            Continue
+        }
+
+        If ($Line -match '^([^=]+)=(.*)$')
+        {
+            $Key = $Matches[1].Trim()
+            $Value = $Matches[2].Trim()
+            If (-not $Result.ContainsKey($CurrentSection)) { $Result[$CurrentSection] = @{} }
+            $Result[$CurrentSection][$Key] = $Value
+        }
+    }
+
+    return $Result
+}
+
+Function Write-ImfIniFile
+{
+    <#
+    .SYNOPSIS
+    Writes a classic INI file. Sections is an ordered hashtable: section name -> (ordered key/value hashtable).
+    #>
+    Param(
+        [Parameter(Mandatory=$true)]
+        [string]$Path,
+
+        [Parameter(Mandatory=$true)]
+        $Sections,
+
+        [string]$Comment = ''
+    )
+
+    $Lines = @()
+    If ($Comment) { Foreach ($C in $Comment) { $Lines += ";$C" } }
+
+    Foreach ($SectionName in $Sections.Keys)
+    {
+        $Lines += ''
+        $Lines += "[$SectionName]"
+        Foreach ($Key in $Sections[$SectionName].Keys)
+        {
+            $Lines += "$Key=$($Sections[$SectionName][$Key])"
+        }
+    }
+
+    Set-Content -LiteralPath $Path -Value $Lines -Encoding Unicode
+}
+
+Function Write-ImfImageConfig
+{
+    <#
+    .SYNOPSIS
+    Writes a per-VM deployment configuration INI (Config\Images\<Key>.ini) consumed by the WinPE engine.
+    Replaces the per-serial CustomSettings.ini sections generated for MDT task sequences.
+    #>
+    Param(
+        [Parameter(Mandatory=$true)]
+        [string]$Path,
+
+        [Parameter(Mandatory=$true)]
+        [string]$ComputerName,
+
+        [Parameter(Mandatory=$true)]
+        [string]$ImageId,
+
+        [Parameter(Mandatory=$true)]
+        [string]$SourceOSFolder,
+
+        [Parameter(Mandatory=$true)]
+        [string]$InstallImageFile,
+
+        [int]$ImageIndex = 1,
+
+        [string]$CaptureFile,
+
+        [ValidateSet('yes','no')]
+        [string]$DoCapture = 'yes',
+
+        [ValidateSet('yes','no')]
+        [string]$EnableWSUS = 'no',
+
+        [string[]]$WindowsFeatures = @(),
+
+        [string[]]$PostDeploymentApps = @(),
+
+        [string]$ProductKey = ''
+    )
+
+    $ImageSection = [ordered]@{
+        ComputerName       = $ComputerName
+        ImageId            = $ImageId
+        SourceOSFolder     = $SourceOSFolder
+        InstallImageFile   = $InstallImageFile
+        ImageIndex         = $ImageIndex.ToString()
+        CaptureFile        = $CaptureFile
+        DoCapture          = $DoCapture
+        EnableWSUS         = $EnableWSUS
+        WindowsFeatures    = ($WindowsFeatures -join ';')
+        PostDeploymentApps = ($PostDeploymentApps -join ';')
+        ProductKey         = $ProductKey
+    }
+
+    Write-ImfIniFile -Path $Path -Sections @{ 'Image' = $ImageSection } -Comment @(
+        'Per-image deployment configuration written by IMF-Build for the WinPE engine.'
+    )
+}
+
+Function Initialize-ImfDeploymentShare
+{
+    <#
+    .SYNOPSIS
+    Creates the MDT-free deployment share folder tree and SMB share on the host.
+    Replaces the MDT Deployment Share structure (Diagnostics, Control, Scripts, ...).
+    #>
+    Param(
+        [Parameter(Mandatory=$true)]
+        [string]$SharePath
+    )
+
+    $Folders = @('', 'Config', 'Config\Images', 'Distribution', 'Captures', 'Logs', 'Reports', 'Apps', 'boot')
+    Foreach ($Folder in $Folders)
+    {
+        $Target = Join-Path -Path $SharePath -ChildPath $Folder
+        If (-not (Test-Path -LiteralPath $Target)) { $null = New-Item -Path $Target -ItemType Directory }
+    }
+
+    # Ensure the share exists and is reachable anonymously so WinPE VMs can mount it.
+    $ShareName = (Split-Path -Path $SharePath -Leaf) + '$'
+    $Existing = Get-SmbShare | Where-Object { $_.Name -eq $ShareName }
+    If ($Existing)
+    {
+        Set-SmbShareAccess -Name $ShareName -AccountName 'Everyone' -AccessRight Full -Force | Out-Null
+    }
+    Else
+    {
+        New-SmbShare -Name $ShareName -Path $SharePath -FullAccess 'Everyone' | Out-Null
+    }
+
+    return (Join-Path -Path '\\' -ChildPath "$($env:COMPUTERNAME)\$ShareName\")
+}
+
+Function Get-ImfVmStatus
+{
+    <#
+    .SYNOPSIS
+    Reads the per-VM status file written by the WinPE engine to <DeploymentShare>\Logs\<Serial>.status.
+    Replaces MDT's Get-MDTOData REST polling. Returns $null when no valid status exists yet.
+    #>
+    Param(
+        [Parameter(Mandatory=$true)]
+        [string]$LogsPath,
+
+        [Parameter(Mandatory=$true)]
+        [string]$Serial
+    )
+
+    $StatusFile = Join-Path -Path $LogsPath -ChildPath "$Serial.status"
+    If (-not (Test-Path -LiteralPath $StatusFile)) { return $null }
+
+    $Parsed = Read-ImfIniFile -Path $StatusFile
+    If (-not $Parsed.ContainsKey('Status') -or -not $Parsed['Status'].ContainsKey('State')) { return $null }
+
+    return [pscustomobject]@{
+        Serial   = $Serial
+        State    = $Parsed['Status']['State']
+        ImageId  = if ($Parsed['Status'].ContainsKey('ImageId')) { $Parsed['Status']['ImageId'] } else { '' }
+        Percent  = if ($Parsed['Status'].ContainsKey('Percent'))  { $Parsed['Status']['Percent'] }  else { '' }
+        Message  = if ($Parsed['Status'].ContainsKey('Message'))  { $Parsed['Status']['Message'] }  else { '' }
+        Updated  = if ($Parsed['Status'].ContainsKey('Updated'))  { $Parsed['Status']['Updated'] }  else { '' }
     }
 }
+

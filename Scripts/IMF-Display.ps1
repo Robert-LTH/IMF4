@@ -9,13 +9,7 @@ $Global:writetoscreen = $true
 Import-Module IMFFunctions -ErrorAction Stop -WarningAction Stop -Force
 Write-Log -Message "Module IMFFunctions imported"
 
-#Install PSINI
-Import-Module PsIni -ErrorAction Stop -WarningAction Stop -RequiredVersion 2.0.5
-Write-Log -Message "Module PsIni imported"
-
-#Importing ModuleMicrosoftDeploymentToolkit
-Import-Module 'C:\Program Files\Microsoft Deployment Toolkit\Bin\MicrosoftDeploymentToolkit.psd1' -ErrorAction Stop -WarningAction Stop
-Write-Log -Message "Module Microsoft Deployment Toolkit imported"
+# PSINI and Microsoft Deployment Toolkit are no longer required: settings live in IMF.xml / the deployment share.
 
 Write-Log -Message "writetoscreen is $writetoscreen"
 Write-Log -Message "writetolistbox is $writetolistbox"
